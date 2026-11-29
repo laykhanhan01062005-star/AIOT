@@ -1,0 +1,716 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guest Tracking – Demo nhận diện khuôn mặt</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --text:#1c1e21; --muted:#667085; --line:#d9dce1; --ok:#12a150; --bad:#e5383b; --accent:#2563eb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14161a; --card:#1e2127; --text:#e8eaed; --muted:#9aa3b2; --line:#323741; --accent:#5b8def; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, "Segoe UI", Arial, sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); background:var(--card); }
+  header h1 { margin:0; font-size:18px; }
+  header p { margin:2px 0 0; font-size:13px; color:var(--muted); }
+  main { display:grid; grid-template-columns: minmax(0,1fr) 340px; gap:16px; padding:16px; max-width:1200px; margin:0 auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card h2 { margin:0 0 10px; font-size:15px; }
+  canvas { width:100%; height:auto; background:#000; border-radius:8px; display:block; }
+  .row { display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap; }
+  label { font-size:13px; color:var(--muted); }
+  input[type=text] { flex:1; min-width:0; padding:7px 9px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--text); }
+  input[type=range] { width:100%; }
+  button { padding:7px 12px; border:0; border-radius:6px; background:var(--accent); color:#fff; cursor:pointer; font-size:13px; }
+  button.sec { background:transparent; color:var(--text); border:1px solid var(--line); }
+  #status { font-weight:600; font-size:15px; padding:8px 10px; border-radius:6px; background:var(--bg); margin-top:10px; }
+  #stats { font-size:12px; color:var(--muted); margin-top:6px; }
+  ul { list-style:none; margin:0; padding:0; }
+  li { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 0; border-bottom:1px solid var(--line); font-size:13px; }
+  li:last-child { border-bottom:0; }
+  .tiny { font-size:12px; color:var(--muted); }
+  .col { display:flex; flex-direction:column; gap:16px; }
+  .mono { font-variant-numeric: tabular-nums; }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:6px; }
+  table { border-collapse:collapse; font-size:12px; width:100%; }
+  th, td { padding:3px 5px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+  th { color:var(--muted); font-weight:600; }
+  #tgStatus { font-size:12px; color:var(--muted); margin-top:6px; word-break:break-word; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Guest Tracking – Demo nhận diện khuôn mặt trong vùng giám sát</h1>
+  <p>Ảnh lấy từ ESP32-S3-CAM qua Wi-Fi, phần AI chạy trên trình duyệt (bản thử nghiệm trước khi đưa lên chip).</p>
+</header>
+
+<main>
+  <section class="card">
+    <canvas id="view" width="320" height="240"></canvas>
+    <div id="status">Đang tải mô hình AI...</div>
+    <div id="stats"></div>
+    <div class="tiny" style="margin-top:10px">Người lạ đang trong vùng (mỗi người một bộ đếm riêng):</div>
+    <ul id="strangers"></ul>
+  </section>
+
+  <div class="col">
+    <section class="card">
+      <h2>1. Kết nối camera</h2>
+      <div class="row">
+        <label for="ip">IP của ESP32:</label>
+        <input type="text" id="ip" placeholder="192.168.1.50">
+      </div>
+      <div class="row">
+        <button id="btnStart">Bắt đầu</button>
+        <button id="btnStop" class="sec">Dừng</button>
+      </div>
+      <div id="dbStatus" class="tiny"></div>
+    </section>
+
+    <section class="card">
+      <h2>2. Tải mặt người quen</h2>
+      <div class="row">
+        <label for="name">Tên:</label>
+        <input type="text" id="name" placeholder="Ví dụ: Duy Anh">
+      </div>
+      <div class="row">
+        <input type="file" id="file" accept="image/*" multiple>
+      </div>
+      <div class="tiny">Chọn ảnh rõ mặt, chính diện, mỗi ảnh một người. Có thể tải 2–3 ảnh cho cùng một tên (nhiều góc) để nhận diện chính xác hơn. Nếu không tải ảnh nào, mọi mặt trong vùng đều là "Người lạ".</div>
+      <ul id="list" style="margin-top:10px"></ul>
+    </section>
+
+    <section class="card">
+      <h2>3. Thiết lập</h2>
+      <label>Độ rộng vùng giám sát: <b id="zwv">50</b>%</label>
+      <input type="range" id="zw" min="20" max="100" value="50">
+      <label>Độ cao vùng giám sát: <b id="zhv">80</b>%</label>
+      <input type="range" id="zh" min="20" max="100" value="80">
+      <label>Ngưỡng nhận diện (nhỏ = khắt khe): <b id="thv">0.50</b></label>
+      <input type="range" id="th" min="30" max="70" value="50">
+    </section>
+
+    <section class="card">
+      <h2>4. Thông báo Telegram</h2>
+      <div class="row"><label for="tgToken">Bot Token:</label><input type="text" id="tgToken" placeholder="123456:ABC-DEF..." autocomplete="off"></div>
+      <div class="row"><label for="tgChat">Chat ID:</label><input type="text" id="tgChat" placeholder="Ví dụ: 123456789" autocomplete="off"></div>
+      <div class="row">
+        <label><input type="checkbox" id="tgOn" checked> Gửi cảnh báo mỗi 10 giây khi còn người lạ</label>
+      </div>
+      <div class="row"><button id="btnTg" class="sec">Gửi tin thử</button></div>
+      <div id="tgStatus"></div>
+      <div class="tiny" style="margin-top:12px">Đo độ trễ Telegram (mỗi dòng là 1 tin, mới nhất ở trên):</div>
+      <div id="tgSummary" class="tiny" style="margin:4px 0"></div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Giờ gửi</th><th>Loại</th><th>Chờ gửi</th><th>Gửi→TG</th><th>Tổng</th><th>Bộ đếm tin→nhận</th></tr></thead>
+          <tbody id="tgLogBody"></tbody>
+        </table>
+      </div>
+      <div class="row" style="margin-top:8px"><button id="btnCsv" class="sec">Tải CSV</button></div>
+    </section>
+  </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/dist/face-api.js"></script>
+<script>
+const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/model/';
+const DETECTOR_MODEL = 'TinyFaceDetector';
+const RECOG_MODEL = 'face-api faceRecognitionNet 1.7.13';
+const DET_INPUT = 320, DET_SCORE = 0.5;
+const canvas = document.getElementById('view');
+const ctx = canvas.getContext('2d');
+const rawFrame = document.createElement('canvas');   // bản sao khung hình chưa vẽ khung, dùng làm ảnh bằng chứng
+const $ = id => document.getElementById(id);
+
+let known = [];          // [{uid, name, descriptor: Float32Array, source}]
+let running = false;
+let runId = 0;           // tăng mỗi lần Bắt đầu/Dừng để vòng lặp cũ tự kết thúc
+let modelsReady = false;
+
+// ---------- ghi vào database (qua server.py) ----------
+const DB_ON = location.protocol.startsWith('http');   // mở file trực tiếp thì không ghi database
+const SIGHTING_EVERY_MS = 5000;   // lưu chi tiết 5 giây một lần (và khi đổi mức)
+const VISIT_UPDATE_MS = 1000;     // cập nhật "lần cuối nhìn thấy" mỗi giây
+const HEARTBEAT_MS = 10000;
+const DB_QUEUE_MAX = 3000;
+let dbQueue = [], dbBusy = false, dbRejected = 0;
+let session = null;               // phiên giám sát đang chạy
+const knownVisits = new Map();    // tên người quen -> lượt xuất hiện đang mở
+
+const newUid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+const wallTime = perfMs => Math.round(Date.now() - (performance.now() - perfMs));   // đổi sang giờ thật
+
+function dbNote(text, bad) {
+  $('dbStatus').textContent = text;
+  $('dbStatus').style.color = bad ? 'var(--bad)' : 'var(--muted)';
+}
+function dbSend(type, data) {
+  if (!DB_ON) return;
+  dbQueue.push({ type, ...data });
+  if (dbQueue.length > DB_QUEUE_MAX) dbQueue.shift();
+  dbFlush();
+}
+async function dbFlush() {
+  if (dbBusy || !dbQueue.length) return;
+  dbBusy = true;
+  const batch = dbQueue.slice(0, 20);
+  let ok = false;
+  try {
+    const res = await fetch('/api/events', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ events: batch }), signal: AbortSignal.timeout(8000)
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    dbRejected += (await res.json()).rejected;
+    const sent = new Set(batch);
+    dbQueue = dbQueue.filter(e => !sent.has(e));
+    ok = true;
+    dbNote('Database: đã lưu lúc ' + new Date().toLocaleTimeString('vi-VN') +
+      (dbRejected ? ` (${dbRejected} dòng bị từ chối, xem cửa sổ server.py)` : ''), dbRejected > 0);
+  } catch (e) {
+    dbNote(`Database: chưa ghi được, đang chờ ${dbQueue.length} mục. Kiểm tra server.py còn chạy không.`, true);
+  }
+  dbBusy = false;
+  if (ok && dbQueue.length) dbFlush();
+}
+
+function startSession(ip) {
+  session = { uid: newUid(), configUid: null, configKey: '', problems: {} };
+  dbSend('session_start', {
+    uid: session.uid, at: Date.now(), ip, speed: SPEED, grace_ms: GRACE_MS, tg_interval_ms: TG_INTERVAL_MS,
+    level2_s: LEVEL2_S, level3_s: LEVEL3_S, detector_model: DETECTOR_MODEL, recog_model: RECOG_MODEL
+  });
+}
+function saveConfig() {          // chỉ thêm dòng mới khi thiết lập thật sự thay đổi
+  if (!session) return;
+  const c = {
+    zw: Number($('zw').value), zh: Number($('zh').value), th: $('th').value / 100,
+    det_input: DET_INPUT, det_score: DET_SCORE, frame_w: canvas.width, frame_h: canvas.height
+  };
+  const key = JSON.stringify(c);
+  if (key === session.configKey) return;
+  session.configKey = key; session.configUid = newUid();
+  dbSend('config', { uid: session.configUid, session: session.uid, at: Date.now(), ...c });
+}
+function endSession() {
+  if (!session) return;
+  const nowMs = performance.now();
+  tracks.forEach(t => endVisit(t.visit, nowMs));
+  knownVisits.forEach(v => endVisit(v, nowMs));
+  knownVisits.clear(); tracks = [];
+  dbSend('session_end', { session: session.uid, at: Date.now() });
+  session = null;
+}
+
+function newVisit(kind, nowMs, extra) {
+  return { uid: newUid(), session: session.uid, kind, start: nowMs, lastSeen: nowMs, count: 0, best: null,
+           desc: null, lastSent: -Infinity, lastSighting: -Infinity, level: null, ...extra };
+}
+function sendVisit(v, nowMs, ended) {
+  v.lastSent = nowMs;
+  dbSend('visit', {
+    uid: v.uid, session: v.session, kind: v.kind, person: v.person || null, track_no: v.trackNo || null,
+    start: wallTime(v.start), last_seen: wallTime(v.lastSeen), ended: ended ? wallTime(nowMs) : null,
+    count: v.count, best: v.best, d: v.kind === 'stranger' && v.desc ? Array.from(v.desc) : null
+  });
+}
+function endVisit(v, nowMs) { if (v) sendVisit(v, nowMs, true); }
+
+// Ghi nhận 1 khuôn mặt vừa thấy vào lượt xuất hiện của nó
+function recordFace(v, item, nowMs, level, timing) {
+  const dist = item.m.dist < 9 ? item.m.dist : null;      // 9 = chưa có người quen nào để so
+  const isNew = v.count === 0, levelChanged = level !== v.level;
+  v.count++; v.lastSeen = nowMs; v.desc = item.desc; v.level = level;
+  if (dist !== null && (v.best === null || dist < v.best)) v.best = dist;
+  if (isNew || nowMs - v.lastSent >= VISIT_UPDATE_MS) sendVisit(v, nowMs, false);
+  if (isNew || levelChanged || nowMs - v.lastSighting >= SIGHTING_EVERY_MS) {
+    v.lastSighting = nowMs;
+    const b = item.box;
+    dbSend('sighting', {
+      uid: newUid(), visit: v.uid, config: session.configUid, at: wallTime(nowMs),
+      x: b.x, y: b.y, w: b.width, h: b.height, score: Math.min(1, item.score),
+      dist, nearest: item.m.nearest, is_match: !!item.m.name, level,
+      fetch_ms: Math.round(timing.fetch), loop_ms: Math.round(timing.loop)
+    });
+  }
+  if (v.kind === 'stranger' && (isNew || levelChanged)) {
+    dbSend('snapshot', { uid: newUid(), visit: v.uid, at: wallTime(nowMs), width: rawFrame.width,
+                         height: rawFrame.height, image: rawFrame.toDataURL('image/jpeg', 0.85) });
+  }
+}
+function saveFaces(items, nowMs, timing) {
+  if (!session) return;
+  for (const it of items) {
+    if (it.m.name) {
+      let v = knownVisits.get(it.m.name);
+      if (!v) { v = newVisit('known', nowMs, { person: it.m.name }); knownVisits.set(it.m.name, v); }
+      recordFace(v, it, nowMs, null, timing);
+    } else {
+      const t = it.track;
+      if (!t.visit) t.visit = newVisit('stranger', t.start, { trackNo: t.id });
+      recordFace(t.visit, it, nowMs, strangerLevel(elapsedSec(t, nowMs)).n, timing);
+    }
+  }
+}
+function pruneKnownVisits(nowMs) {
+  knownVisits.forEach((v, name) => {
+    if (nowMs - v.lastSeen > GRACE_MS) { endVisit(v, nowMs); knownVisits.delete(name); }
+  });
+}
+
+// sự cố: mất ảnh camera hoặc AI lỗi. Chỉ ghi lúc bắt đầu và lúc hết.
+function problemStart(type, perfMs, detail) {
+  if (!session || session.problems[type]) return;
+  session.problems[type] = newUid();
+  dbSend('event_start', { uid: session.problems[type], session: session.uid, event_type: type,
+                          at: wallTime(perfMs), detail });
+}
+function problemEnd(type) {
+  if (!session || !session.problems[type]) return;
+  dbSend('event_end', { uid: session.problems[type], at: Date.now() });
+  delete session.problems[type];
+}
+
+// ---------- lưu/đọc người quen ----------
+function saveKnown() {
+  try { localStorage.setItem('known', JSON.stringify(known.map(k => ({ uid: k.uid, name: k.name, source: k.source, d: Array.from(k.descriptor) })))); } catch (e) {}
+}
+function loadKnown() {
+  try {
+    const raw = localStorage.getItem('known');
+    if (raw) known = JSON.parse(raw).map(k => ({ uid: k.uid || newUid(), name: k.name, source: k.source || null, descriptor: new Float32Array(k.d) }));
+  } catch (e) {}
+  try { $('ip').value = localStorage.getItem('ip') || ''; } catch (e) {}
+}
+// Đồng bộ với database: gửi người quen đang có trong trình duyệt, nhận lại danh sách trong database
+async function syncKnown() {
+  if (!DB_ON) { dbNote('Database: đang TẮT. Muốn lưu dữ liệu, chạy server.py rồi mở http://127.0.0.1:8000', true); return; }
+  try {
+    const samples = known.map(k => ({ uid: k.uid, name: k.name, source: k.source, d: Array.from(k.descriptor), at: Date.now(), recog_model: RECOG_MODEL }));
+    const res = await fetch('/api/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ samples }) });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    known = (await res.json()).samples.map(s => ({ uid: s.uid, name: s.name, source: s.source, descriptor: new Float32Array(s.d) }));
+    saveKnown(); renderList();
+    dbNote(`Database: đã kết nối (${known.length} ảnh người quen).`);
+  } catch (e) {
+    dbNote('Database: chưa kết nối được. Kiểm tra server.py còn chạy không, rồi tải lại trang.', true);
+  }
+}
+function renderList() {
+  const ul = $('list');
+  ul.innerHTML = '';
+  if (!known.length) { ul.innerHTML = '<li class="tiny">Chưa có người quen nào.</li>'; return; }
+  known.forEach((k, i) => {
+    const li = document.createElement('li');
+    li.innerHTML = '<span></span>';
+    li.firstChild.textContent = k.name;
+    const b = document.createElement('button');
+    b.className = 'sec'; b.textContent = 'Xóa';
+    b.onclick = () => {
+      known.splice(i, 1); saveKnown(); renderList();
+      dbSend('sample_delete', { uid: k.uid, at: Date.now() });
+    };
+    li.appendChild(b);
+    ul.appendChild(li);
+  });
+}
+
+// ---------- tải mô hình ----------
+async function loadModels() {
+  try {
+    await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+    await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
+    await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+    modelsReady = true;
+    setStatus('Mô hình đã sẵn sàng. Nhập IP ESP32 rồi bấm "Bắt đầu".', '');
+  } catch (e) {
+    setStatus('Không tải được mô hình AI (cần Internet để tải lần đầu).', 'bad');
+  }
+}
+
+function setStatus(text, kind, color) {
+  const el = $('status');
+  el.textContent = text;
+  el.style.color = color || (kind === 'ok' ? 'var(--ok)' : kind === 'bad' ? 'var(--bad)' : 'var(--text)');
+}
+
+// ---------- đăng ký người quen ----------
+$('file').addEventListener('change', async ev => {
+  if (!modelsReady) { alert('Mô hình AI chưa tải xong.'); return; }
+  const files = Array.from(ev.target.files);
+  let added = 0, failed = 0;
+  for (const f of files) {
+    const img = await faceapi.bufferToImage(f);
+    const det = await faceapi
+      .detectSingleFace(img, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.3 }))
+      .withFaceLandmarks().withFaceDescriptor();
+    if (!det) { failed++; continue; }
+    const name = $('name').value.trim() || f.name.replace(/\.[^.]+$/, '');
+    const k = { uid: newUid(), name, source: f.name, descriptor: det.descriptor };
+    known.push(k);
+    dbSend('sample_add', { uid: k.uid, name, source: f.name, d: Array.from(k.descriptor), at: Date.now(), recog_model: RECOG_MODEL });
+    added++;
+  }
+  saveKnown(); renderList();
+  ev.target.value = '';
+  setStatus(`Đã thêm ${added} ảnh.` + (failed ? ` ${failed} ảnh không tìm thấy mặt.` : ''), failed ? 'bad' : 'ok');
+});
+
+// ---------- vùng giám sát (căn giữa) ----------
+function getZone() {
+  const w = canvas.width, h = canvas.height;
+  const zw = $('zw').value / 100 * w, zh = $('zh').value / 100 * h;
+  return { x: (w - zw) / 2, y: (h - zh) / 2, w: zw, h: zh };
+}
+['zw', 'zh', 'th'].forEach(id => {
+  $(id).addEventListener('input', () => {
+    $('zwv').textContent = $('zw').value;
+    $('zhv').textContent = $('zh').value;
+    $('thv').textContent = ($('th').value / 100).toFixed(2);
+  });
+});
+
+// ---------- vòng lặp chính ----------
+function matchFace(descriptor) {
+  const th = $('th').value / 100;
+  let best = { name: null, dist: 9 };
+  for (const k of known) {
+    const d = faceapi.euclideanDistance(descriptor, k.descriptor);
+    if (d < best.dist) best = { name: k.name, dist: d };
+  }
+  // nearest = người giống nhất, giữ lại cả khi kết luận là người lạ
+  return { name: best.dist < th ? best.name : null, dist: best.dist, nearest: best.name };
+}
+
+function drawLabeledBox(box, text, color) {
+  ctx.lineWidth = 2; ctx.strokeStyle = color;
+  ctx.strokeRect(box.x, box.y, box.width, box.height);
+  ctx.font = '13px system-ui, Arial';
+  const tw = ctx.measureText(text).width + 8;
+  const ty = Math.max(0, box.y - 18);
+  ctx.fillStyle = color;
+  ctx.fillRect(box.x, ty, tw, 18);
+  ctx.fillStyle = '#fff';
+  ctx.fillText(text, box.x + 4, ty + 13);
+}
+
+let frames = 0, fpsT = performance.now(), fps = 0, lastLat = 0;
+
+// ---------- bộ đếm thời gian người lạ + 3 mức cảnh báo (theo file spec) ----------
+// Mức 1: 0–2 phút (cam) | Mức 2: 2–5 phút (nâu) | Mức 3: trên 5 phút (đỏ)
+// Mẹo test nhanh: mở trang với ?speed=30 để thời gian chạy nhanh gấp 30 lần.
+const SPEED = Math.max(1, parseFloat(new URLSearchParams(location.search).get('speed')) || 1);
+const GRACE_MS = 5000;            // mất dấu một người lạ dưới 5 giây thì vẫn tính là cùng một người
+const LEVEL2_S = 120, LEVEL3_S = 300;
+const LEVELS = [
+  { n: 1, color: '#f97316' },     // cam
+  { n: 2, color: '#8b5a2b' },     // nâu
+  { n: 3, color: '#e5383b' }      // đỏ
+];
+let tracks = [];                  // mỗi người lạ một bộ đếm: {id, cx, cy, w, desc, start, lastSeen, visit}
+let nextId = 1;
+
+function strangerLevel(sec) { return sec < LEVEL2_S ? LEVELS[0] : sec < LEVEL3_S ? LEVELS[1] : LEVELS[2]; }
+function fmtTime(sec) {
+  const s = Math.floor(sec);
+  return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+}
+
+// ---------- theo dõi từng người lạ (ghép theo đặc trưng khuôn mặt + vị trí) ----------
+function elapsedSec(t, nowMs) { return (nowMs - t.start) / 1000 * SPEED; }
+function pruneTracks(nowMs) {
+  tracks = tracks.filter(t => {
+    const keep = nowMs - t.lastSeen <= GRACE_MS;
+    if (!keep) endVisit(t.visit, nowMs);
+    return keep;
+  });
+}
+
+function updateTracks(items, nowMs) {   // items: các mặt người lạ trong khung hiện tại
+  const pairs = [];
+  items.forEach((it, i) => tracks.forEach((t, j) => {
+    const b = it.box;
+    const dd = faceapi.euclideanDistance(it.desc, t.desc);
+    const pd = Math.hypot(b.x + b.width / 2 - t.cx, b.y + b.height / 2 - t.cy);
+    const posOk = pd < Math.max(b.width, t.w) * 1.2;
+    if (dd < 0.5 || posOk) pairs.push({ i, j, cost: dd + 0.2 * pd / Math.max(b.width, 1) });
+  }));
+  pairs.sort((a, b) => a.cost - b.cost);
+  const usedI = new Set(), usedJ = new Set();
+  for (const p of pairs) {
+    if (usedI.has(p.i) || usedJ.has(p.j)) continue;
+    usedI.add(p.i); usedJ.add(p.j);
+    items[p.i].track = tracks[p.j];
+  }
+  items.forEach(it => {
+    const b = it.box;
+    let t = it.track;
+    if (!t) { t = { id: nextId++, start: nowMs }; tracks.push(t); it.track = t; }
+    t.cx = b.x + b.width / 2; t.cy = b.y + b.height / 2; t.w = b.width;
+    t.desc = it.desc; t.lastSeen = nowMs;
+  });
+}
+
+function renderStrangers() {
+  const nowMs = performance.now();
+  pruneTracks(nowMs);
+  pruneKnownVisits(nowMs);
+  const ul = $('strangers');
+  ul.innerHTML = '';
+  if (!tracks.length) { ul.innerHTML = '<li class="tiny">Không có người lạ trong vùng.</li>'; return; }
+  tracks.forEach(t => {
+    const sec = elapsedSec(t, nowMs), lv = strangerLevel(sec);
+    const li = document.createElement('li');
+    const left = document.createElement('span');
+    const dot = document.createElement('i'); dot.className = 'dot'; dot.style.background = lv.color;
+    left.appendChild(dot);
+    left.appendChild(document.createTextNode(`Người lạ #${t.id} – Mức ${lv.n}`));
+    const right = document.createElement('b'); right.className = 'mono'; right.style.color = lv.color; right.textContent = fmtTime(sec);
+    li.appendChild(left); li.appendChild(right);
+    ul.appendChild(li);
+  });
+}
+
+async function tick(myRun) {
+  if (!running || myRun !== runId) return;
+  const t0 = performance.now();
+  let stage = 'camera_lost';
+  try {
+    const ip = $('ip').value.trim();
+    const res = await fetch(`http://${ip}/capture?t=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+    if (!res.ok) throw new Error('Camera trả về HTTP ' + res.status);
+    const bmp = await createImageBitmap(await res.blob());
+    if (myRun !== runId) return;
+    problemEnd('camera_lost');
+    stage = 'model_error';
+    if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+      canvas.width = bmp.width; canvas.height = bmp.height;
+    }
+    ctx.drawImage(bmp, 0, 0);
+    rawFrame.width = bmp.width; rawFrame.height = bmp.height;
+    rawFrame.getContext('2d').drawImage(bmp, 0, 0);
+    lastLat = performance.now() - t0;
+    saveConfig();
+
+    // vẽ vùng giám sát
+    const z = getZone();
+    ctx.save();
+    ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5; ctx.strokeStyle = '#ffd400';
+    ctx.strokeRect(z.x, z.y, z.w, z.h);
+    ctx.restore();
+
+    // phát hiện + nhận diện
+    const dets = await faceapi
+      .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: DET_INPUT, scoreThreshold: DET_SCORE }))
+      .withFaceLandmarks().withFaceDescriptors();
+    if (myRun !== runId) return;     // đã bấm Dừng trong lúc AI đang chạy
+    problemEnd('model_error');
+
+    // Bước 1: phân loại các mặt nằm trong vùng
+    let inZone = 0, knownCnt = 0, strangerCnt = 0;
+    const items = [];
+    for (const d of dets) {
+      const b = d.detection.box;
+      const cx = b.x + b.width / 2, cy = b.y + b.height / 2;
+      if (cx < z.x || cx > z.x + z.w || cy < z.y || cy > z.y + z.h) continue; // ngoài vùng: bỏ qua
+      inZone++;
+      const m = matchFace(d.descriptor);
+      if (m.name) knownCnt++; else strangerCnt++;
+      items.push({ box: b, m, desc: d.descriptor, score: d.detection.score });
+    }
+
+    // Bước 2: gán mỗi người lạ vào một bộ đếm riêng, rồi ghi vào database
+    const nowMs = performance.now();
+    updateTracks(items.filter(it => !it.m.name), nowMs);
+    pruneTracks(nowMs);
+    pruneKnownVisits(nowMs);
+    saveFaces(items, nowMs, { fetch: lastLat, loop: nowMs - t0 });
+    tgCheck();   // kiểm tra gửi Telegram ngay, không chờ nhịp kiểm tra định kỳ
+
+    // Bước 3: vẽ box
+    let maxSec = 0;
+    for (const it of items) {
+      if (it.m.name) { drawLabeledBox(it.box, `Người quen: ${it.m.name} (${it.m.dist.toFixed(2)})`, '#12a150'); continue; }
+      const sec = elapsedSec(it.track, nowMs), lv = strangerLevel(sec);
+      maxSec = Math.max(maxSec, sec);
+      drawLabeledBox(it.box, `Người lạ #${it.track.id} - Mức ${lv.n} (${fmtTime(sec)})`, lv.color);
+    }
+
+    const top = strangerLevel(maxSec);
+    if (!inZone) setStatus('Vùng giám sát trống', '');
+    else if (strangerCnt) setStatus(`CẢNH BÁO MỨC ${top.n}: ${strangerCnt} người lạ trong vùng` + (knownCnt ? `, ${knownCnt} người quen` : ''), 'bad', top.color);
+    else setStatus(`${knownCnt} người quen trong vùng`, 'ok');
+    renderStrangers();
+
+    frames++;
+    const now = performance.now();
+    if (now - fpsT >= 1000) { fps = frames * 1000 / (now - fpsT); frames = 0; fpsT = now; }
+    $('stats').textContent = `FPS: ${fps.toFixed(1)} | Tải ảnh: ${lastLat.toFixed(0)} ms | Tổng 1 vòng: ${(performance.now() - t0).toFixed(0)} ms`;
+  } catch (e) {
+    if (myRun !== runId) return;
+    problemStart(stage, t0, String(e.message || e));
+    setStatus('Không lấy được ảnh. Kiểm tra IP, Wi-Fi cùng mạng và board đang chạy.', 'bad');
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  setTimeout(() => tick(myRun), 0);
+}
+
+$('btnStart').onclick = () => {
+  if (!modelsReady) { alert('Mô hình AI chưa tải xong.'); return; }
+  const ip = $('ip').value.trim();
+  if (!ip) { alert('Hãy nhập IP của ESP32.'); return; }
+  try { localStorage.setItem('ip', ip); } catch (e) {}
+  if (!running) { running = true; runId++; startSession(ip); tick(runId); }
+};
+function stopMonitoring() { running = false; runId++; endSession(); }
+$('btnStop').onclick = () => { stopMonitoring(); renderStrangers(); setStatus('Đã dừng.', ''); };
+['zw', 'zh', 'th'].forEach(id => $(id).addEventListener('change', saveConfig));   // ghi khi đã thả thanh trượt
+
+// Đóng hoặc tải lại trang: cố gửi nốt dữ liệu (bỏ ảnh vì trình duyệt giới hạn dung lượng lúc đóng)
+window.addEventListener('pagehide', () => {
+  stopMonitoring();
+  if (!DB_ON || !dbQueue.length) return;
+  let events = dbQueue.filter(e => e.type !== 'snapshot');
+  const size = () => new Blob([JSON.stringify({ events })]).size;
+  while (events.length > 1 && size() > 60000) events = events.slice(Math.ceil(events.length / 4));
+  navigator.sendBeacon('/api/events', new Blob([JSON.stringify({ events })], { type: 'application/json' }));
+});
+
+// ---------- Telegram ----------
+const TG_INTERVAL_MS = 10000;     // còn người lạ thì cứ 10 giây gửi 1 tin
+let tgLastSent = -Infinity, tgSending = false, tgPrevBuild = null, tgSeq = 0;
+const tgLog = [];                 // nhật ký đo độ trễ từng tin
+const pad2 = n => String(n).padStart(2, '0');
+
+function nowText() {
+  const d = new Date();
+  return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}, ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+function buildMessage(nowMs) {
+  const lines = tracks.map(t => {
+    const sec = elapsedSec(t, nowMs);
+    return `- Người lạ #${t.id}: đã ở trong nhà ${fmtTime(sec)} (Mức ${strangerLevel(sec).n})`;
+  });
+  return `⚠️ CÓ NGƯỜI LẠ TRONG NHÀ\nThời gian phát hiện: ${nowText()}\nSố người lạ hiện tại: ${tracks.length}\n` + lines.join('\n');
+}
+async function sendTelegram(text) {
+  const token = $('tgToken').value.trim(), chat = $('tgChat').value.trim();
+  if (!token || !chat) throw new Error('Chưa nhập Bot Token hoặc Chat ID');
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ chat_id: chat, text })
+  });
+  const j = await res.json();
+  if (!j.ok) throw new Error(j.description || 'Telegram báo lỗi');
+}
+function tgNote(msg) { $('tgStatus').textContent = msg; }
+
+['tgToken', 'tgChat'].forEach(id => $(id).addEventListener('input', () => {
+  try { localStorage.setItem(id, $(id).value.trim()); } catch (e) {}
+}));
+try { $('tgToken').value = localStorage.getItem('tgToken') || ''; $('tgChat').value = localStorage.getItem('tgChat') || ''; } catch (e) {}
+
+$('btnTg').onclick = async () => {
+  tgNote('Đang gửi tin thử...');
+  const t0 = performance.now(), text = '✅ Guest Tracking: kết nối Telegram thành công.';
+  const sessionUid = session ? session.uid : null;
+  let error = null;
+  try { await sendTelegram(text); tgNote(`Đã gửi tin thử lúc ${nowText()} (Telegram phản hồi sau ${Math.round(performance.now() - t0)} ms)`); }
+  catch (e) { error = e.message; tgNote('Lỗi: ' + e.message); }
+  const tAck = performance.now();
+  dbSend('notification', { uid: newUid(), session: sessionUid, kind: 'test', built: wallTime(t0), acked: wallTime(tAck),
+                           wait_ms: null, net_ms: Math.round(tAck - t0), text, ok: !error, error, visits: [] });
+};
+
+// Kiểm tra và gửi cảnh báo. Được gọi sau mỗi khung hình và mỗi 250 ms.
+async function tgCheck() {
+  if (!$('tgOn').checked || tgSending) return;
+  const nowMs = performance.now();
+  pruneTracks(nowMs);
+  if (!tracks.length) { tgLastSent = -Infinity; tgPrevBuild = null; return; }   // hết người lạ: lần sau xuất hiện sẽ gửi ngay
+  if (nowMs - tgLastSent < TG_INTERVAL_MS) return;
+  if (!$('tgToken').value.trim() || !$('tgChat').value.trim()) { tgNote('Chưa nhập Bot Token / Chat ID nên chưa gửi được cảnh báo.'); return; }
+
+  tgSending = true;
+  const first = tgPrevBuild === null;               // tin đầu tiên của một đợt có người lạ
+  const tBuild = performance.now();                 // thời điểm chốt nội dung tin (cũng là giờ ghi trong tin)
+  tgLastSent = tBuild;
+  const oldest = tracks[0];
+  // Chờ gửi: tin đầu = từ lúc phát hiện đến lúc chốt tin; tin lặp = độ lệch so với lịch 10 giây
+  const waitMs = first ? tBuild - oldest.start : tBuild - (tgPrevBuild + TG_INTERVAL_MS);
+  const clock = nowText();
+  const secMsg = elapsedSec(oldest, tBuild);        // bộ đếm ghi trong tin
+  const text = buildMessage(tBuild);
+  const n = tracks.length;
+  const mentioned = tracks.slice();                 // những người lạ có trong tin này
+  const sessionUid = session ? session.uid : null;
+  let ok = true, error = null;
+  try { await sendTelegram(text); }
+  catch (e) { ok = false; error = e.message; tgNote('Lỗi gửi Telegram: ' + e.message); }
+  const tAck = performance.now();                   // Telegram đã xác nhận nhận tin
+  const secAck = elapsedSec(oldest, tAck);          // bộ đếm trên giao diện lúc đó
+  tgPrevBuild = tBuild;
+  tgSending = false;
+  const netMs = tAck - tBuild;
+  tgLog.push({ id: ++tgSeq, clock, first, n, waitMs, netMs, totalMs: Math.max(0, waitMs) + netMs, secMsg, secAck, ok });
+  if (tgLog.length > 200) tgLog.shift();
+  if (ok) tgNote('Đã gửi cảnh báo lúc ' + clock);
+  renderTgLog();
+  dbSend('notification', {
+    uid: newUid(), session: sessionUid, kind: first ? 'first' : 'repeat', built: wallTime(tBuild), acked: wallTime(tAck),
+    wait_ms: Math.round(waitMs), net_ms: Math.round(netMs), text, ok, error,
+    visits: mentioned.filter(t => t.visit).map(t => ({
+      visit: t.visit.uid, msg_s: elapsedSec(t, tBuild), ack_s: elapsedSec(t, tAck),
+      level: strangerLevel(elapsedSec(t, tBuild)).n
+    }))
+  });
+}
+
+function renderTgLog() {
+  const tb = $('tgLogBody');
+  tb.innerHTML = '';
+  const ms = v => Math.round(v) + ' ms';
+  tgLog.slice(-20).reverse().forEach(r => {
+    const tr = document.createElement('tr');
+    const cells = [r.clock.split(', ')[1], r.first ? 'Lần đầu' : 'Lặp', ms(Math.max(0, r.waitMs)), ms(r.netMs), ms(r.totalMs),
+                   `${fmtTime(r.secMsg)} → ${fmtTime(r.secAck)}`];
+    cells.forEach((c, i) => {
+      const td = document.createElement('td'); td.textContent = c;
+      if (!r.ok) td.style.color = 'var(--bad)';
+      else if (i === 4 && r.first) td.style.color = r.totalMs < 3000 ? 'var(--ok)' : 'var(--bad)';
+      tr.appendChild(td);
+    });
+    tb.appendChild(tr);
+  });
+  const oks = tgLog.filter(r => r.ok);
+  if (!oks.length) { $('tgSummary').textContent = ''; return; }
+  const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+  const firsts = oks.filter(r => r.first);
+  $('tgSummary').textContent =
+    `Gửi→Telegram: TB ${Math.round(avg(oks.map(r => r.netMs)))} ms, lớn nhất ${Math.round(Math.max(...oks.map(r => r.netMs)))} ms` +
+    (firsts.length ? ` | Phát hiện→Telegram (tin đầu): TB ${Math.round(avg(firsts.map(r => r.totalMs)))} ms, lớn nhất ${Math.round(Math.max(...firsts.map(r => r.totalMs)))} ms (mục tiêu < 3000 ms)` : '');
+}
+
+$('btnCsv').onclick = () => {
+  const head = 'stt,gio_gui,loai,so_nguoi_la,cho_gui_ms,gui_den_telegram_ms,tong_ms,bo_dem_trong_tin,bo_dem_khi_nhan,thanh_cong';
+  const rows = tgLog.map(r => [r.id, '"' + r.clock + '"', r.first ? 'lan_dau' : 'lap', r.n, Math.round(Math.max(0, r.waitMs)),
+    Math.round(r.netMs), Math.round(r.totalMs), fmtTime(r.secMsg), fmtTime(r.secAck), r.ok ? 1 : 0].join(','));
+  const url = URL.createObjectURL(new Blob(['﻿' + [head, ...rows].join('\n')], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a'); a.href = url; a.download = 'telegram_latency.csv'; a.click();
+  URL.revokeObjectURL(url);
+};
+
+setInterval(tgCheck, 250);
+
+setInterval(renderStrangers, 500);   // bộ đếm tiếp tục nhảy giây giữa các khung hình
+setInterval(dbFlush, 2000);          // gửi lại nếu lần trước chưa ghi được
+setInterval(() => { if (session) dbSend('heartbeat', { session: session.uid, at: Date.now() }); }, HEARTBEAT_MS);
+
+loadKnown(); renderList(); renderStrangers(); loadModels(); syncKnown();
+</script>
+</body>
+</html>
